@@ -1,0 +1,29 @@
+# STATUS
+
+- Goal (Done when): assembly line runs end-to-end — contract → build → clone → patch → package → review → redeploy-queue, every station writing its DB row, verified by scripts/e2e-pipeline.sh.
+- State: done (verified 2026-11-23)
+- How to run: `npm run dev` then `./scripts/e2e-pipeline.sh`
+- What works:
+  - POST /api/generate accepts contractId (loads stored ABI/address/chain) or inline abiJson+address; patches liveUrl post-insert; serves at /api/builds/:id/script.js
+  - Clone state machine enforced: captured → patched → packaged (409 on out-of-order)
+  - Review state machine: awaiting → reviewed (PATCH approve) → queued (redeploy only)
+  - Redeploy gate: only status "reviewed" may queue; never deploys
+  - applyAddressMap: bounded regex (no partial match on 64-hex tx hashes), skips HTML comments, validates map keys/values as EVM addresses
+  - All FKs validated in code (injectBuildId, projectId, clientId, buildId, reviewId) — fail loud, no silent no-ops
+  - ZIP emits exactly 6 files; patched/script.js always present
+  - ensureSeed in every page + route; logActivity on every mutation; runtime phone-home POST /api/runtime/log validates buildId
+- Mirror fidelity: sourceUrl stores final post-redirect URL; patched HTML gets <base href=source-url> so relative assets mirror exactly; GET /api/clones/:id/mirror serves the patched page live
+- BYO integration: POST /api/builds registers custom modalHtml + modalCss + transaction scriptJs as a build; injectRuntime splices modal into #nexus-modal, CSS into #nexus-modal-css, and a window.NEXUS bootstrap (buildId + NEXUS.log() phone-home) before the script; BYO panel lives on /studio
+- SPA mirroring: /api/proxy/<host>/<path> (host allowlisted to captured origins), prepareMirrorHtml strips CSP/integrity/crossorigin + rewrites module scripts, public/nexus-mirror-sw.js proxies dynamic imports + absolute asset URLs, history.replaceState + ?nxclone= + src/middleware.ts keep SPA routes working across reloads — littlepepe.com clone verified pixel-perfect
+- Wallet modal: src/lib/wallet-modal.ts — EIP-6963 discovery, injected fallbacks, real WalletConnect QR via universal-provider UMD; NEXUS.connectWallet() is the uniform connect surface for generated + BYO builds
+- Auto-update: mirrors inject the runtime at SERVE time (rebuild from sourceHtml + addressMap + live build row) — wallet-modal.ts edits and PATCH /api/builds/:id propagate to every clone mirror on next load; src/lib/runtime-deps.ts centralizes ethers/WC-provider/QR/projectId + AppKit ESM pins (env-overridable); patchedHtml stays frozen as the ZIP artifact
+- Terminal style: globals.css repointed to phosphor-green mono theme, shell.tsx prompt crumbs; /forge serves the exported NEXUS Forge studio + "Push runtime to builds" bridge (blob capture → POST /api/builds, verified build #19)
+- Connect bridge (one-shot): POST /api/clones {connect:{target,valueEth,chainId,mode,gasless,calls,typedData}} captures + compiles + injects src/lib/connect-bridge.ts in one call — hijacks connect-ish buttons (MutationObserver covers SPAs), opens Reown AppKit (lazy ESM, warmed at boot, smart accounts for email/social) or the built-in picker, optional EIP-712 sign step, wallet_sendCalls batch with paymasterService→/api/paymaster, eth_sendTransaction fallback, runtime events at every step; /api/paymaster is ERC-7677 (proxy upstream or self-sign VerifyingPaymaster via PAYMASTER_ADDRESS+SIGNER_KEY)
+- What's left: deploy + fund a VerifyingPaymaster contract to make self-pay mode live (proxy mode works as soon as PAYMASTER_UPSTREAM_URL is set); 40/40 e2e assertions pass
+- Last stopped at: e2e green 40/40 after connect-bridge + AppKit + paymaster wiring
+- Decisions / gotchas:
+  - Review approval status is "reviewed" (matches existing review-desk UI); "queued" is set only by the redeploy route
+  - 5 pre-existing eslint errors in desk components (react-hooks/set-state-in-effect) — untouched, cosmetic
+  - ZIP dropped wagmi-module.ts + nexus.config.json extras to match the 6-file spec
+  - e2e-pipeline.sh must use `grep -q 'p' <<<"$VAR"` not `echo "$VAR" | grep -q` — under `set -o pipefail`, echo dies SIGPIPE when grep -q exits early → false FAIL on large fields
+  - AppKit self-sign paymaster needs a deployed+funded eth-infinitism VerifyingPaymaster at PAYMASTER_ADDRESS; signature format verified (77-byte paymasterData, recovers signer)
